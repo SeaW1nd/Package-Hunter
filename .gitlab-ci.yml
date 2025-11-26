@@ -1,0 +1,77 @@
+include:
+  - template: Security/Dependency-Scanning.gitlab-ci.yml
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+
+stages:
+  - test
+  - build
+  - prepare-release
+
+image: registry.gitlab.com/gitlab-org/gitlab-build-images/debian-bullseye-ruby-2.7.patched-golang-1.17-node-16.14-postgresql-12:rubygems-3.2-git-2.36-lfs-2.9-chrome-101-yarn-1.22-graphicsmagick-1.3.36
+
+lint-yaml:
+  image: registry.gitlab.com/gitlab-org/security-products/package-hunter/pipelinecomponents/yamllint:amd64-0.19.3
+  stage: test
+  needs: []
+  variables:
+    LINT_PATHS: .gitlab-ci.yml .gitlab/ci lib/gitlab/ci/templates
+  script:
+    - yamllint -f colored .gitlab-ci.yml falco/falco_rules.local.yaml falco/falco.yaml deploy/package-hunter.yaml
+
+unit:
+  stage: test
+  script:
+    - npm install
+    - npm test
+
+lint:
+  stage: test
+  script:
+    - npm install
+    - npm run lint
+
+lint-commit-msg:
+  stage: test
+  script:
+    - npm install
+    - git fetch origin main:main
+    - COMMON_ANCESTOR_COMMIT_SHA=$(git merge-base HEAD main)
+    - echo "Checking commit messages from $(git rev-parse HEAD) to $COMMON_ANCESTOR_COMMIT_SHA"
+    - '[[ -z "${COMMON_ANCESTOR_COMMIT_SHA}" ]] || npx commitlint --from $COMMON_ANCESTOR_COMMIT_SHA --to HEAD --verbose'
+  rules:
+    - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "push"
+
+build-sandbox-image:
+  stage: build
+  image:
+    name: gcr.io/kaniko-project/executor:debug
+    entrypoint: [""]
+  script:
+    - echo $CI_COMMIT_TAG
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+    - /kaniko/executor --context $CI_PROJECT_DIR/falco-test --dockerfile $CI_PROJECT_DIR/falco-test/Dockerfile --destination $CI_REGISTRY_IMAGE/sandbox:latest --destination $CI_REGISTRY_IMAGE/sandbox:$CI_COMMIT_TAG
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: never
+    - if: $CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED
+
+.semantic-release:
+  image: node:14.18.1-buster-slim@sha256:23b186bcce56edaaa30ffeaf08bc085f3d88c06c0bd770adbf8db35f74a8ef0e
+  stage: prepare-release
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends git-core ca-certificates
+    - npm ci
+  script:
+    - npx semantic-release $DRY_RUN_OPT -b $CI_COMMIT_REF_NAME
+
+tag_release:
+  extends: .semantic-release
+  variables:
+    GITLAB_TOKEN: $GITLAB_TOKEN
+  only:
+    refs:
+      - main@gitlab-org/security-products/package-hunter

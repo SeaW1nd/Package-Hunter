@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+
+const conf = require('rc')('htr')
+const read = require('read')
+const bcrypt = require('bcrypt')
+const fs = require('fs')
+
+const SALT_ROUNDS = 14
+
+read({ prompt: 'enter username:' }, function (errUser, user) {
+  read({ prompt: 'enter password:', silent: true }, function (errPass, pass) {
+    read({ prompt: 'enter password again:', silent: true }, function (errVerify, verify) {
+      [errUser, errPass, errVerify].forEach((err) => {
+        if (err) {
+          console.log(err)
+          process.exit(1)
+        }
+      })
+
+      if (pass !== verify) {
+        console.error('password does not match')
+        process.exit(1)
+      }
+
+      if (conf.users && conf.users.some((x) => x.name === user)) {
+        console.log('user already exists in config file ', conf.config)
+        process.exit(1)
+      }
+
+      const hash = bcrypt.hashSync(pass, SALT_ROUNDS).toString()
+      const configFileContent = JSON.parse(fs.readFileSync(conf.config, 'utf8'))
+      const users = configFileContent.users || []
+      users.push({
+        name: user,
+        hash
+      })
+      configFileContent.users = users
+      fs.writeFileSync(conf.config, JSON.stringify(configFileContent), { encoding: 'utf8' })
+    })
+  })
+})
